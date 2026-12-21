@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SCALD Asistente v5
 // @namespace    https://chiapas.scald.com.mx/
-// @version      6.0
+// @version      6.1
 // @author       Alonso Ventura
 // @updateURL    https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
 // @downloadURL  https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
@@ -562,6 +562,36 @@
         gap: 5px;
       }
       #sh-clues-folio-wrap.visible { display: flex; }
+      #sh-clues-folio-body {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      #sh-clues-folio-wrap.collapsed #sh-clues-folio-body { display: none; }
+      .sh-toggle-label {
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: #9fb0c7;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        text-align: left;
+      }
+      .sh-toggle-label:hover { color: #e6edf3; }
+      .sh-arrow {
+        display: inline-block;
+        width: 10px;
+        font-size: 11px;
+        color: #60a5fa;
+        text-align: center;
+      }
+      #sh-clues-folio-badge { font-size: 11px; }
+      #sh-clues-folio-badge.ok { color: #4ade80; }
+      #sh-clues-folio-badge.warn { color: #fbbf24; }
       #sh-clues-folio-status {
         font-size: 10.5px;
         font-weight: 600;
@@ -588,6 +618,24 @@
         flex: 1 1 110px;
         max-height: none;
       }
+      .sh-stats-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: #0d1117;
+        border: 1px solid #242d3d;
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 11px;
+        font-weight: 600;
+        color: #9fb0c7;
+        flex-shrink: 0;
+      }
+      .sh-stats-bar.active { border-color: #1e4b8f; color: #93c5fd; }
+      .sh-stats-bar.ok { border-color: #1f5c34; color: #4ade80; }
+      .sh-stats-bar.warn { border-color: #785012; color: #fbbf24; }
       .sh-log-info { color: #cbd5e1; }
       .sh-log-ok { color: #4ade80; }
       .sh-log-warn { color: #fbbf24; }
@@ -595,7 +643,7 @@
       .sh-log-blue { color: #60a5fa; font-weight: 700; }
     </style>
     <div id="sh-header" title="Arrastra para mover la ventana">
-      <span>SCALD Asistente v6.0</span>
+      <span>SCALD Asistente v6.1</span>
       <div id="sh-header-btns">
         <button id="sh-min" title="Minimizar / Expandir">−</button>
         <button id="sh-close" title="Cerrar panel">×</button>
@@ -612,11 +660,17 @@
       <div id="sh-clues-folio-wrap">
         <div class="sh-divider"></div>
         <div class="sh-between">
-          <span id="sh-clues-folio-label" class="sh-label">Folios por CLUES (Etapa 3) (0):</span>
+          <button id="sh-toggle-clues-folio" type="button" class="sh-toggle-label" title="Mostrar / ocultar tabla de Folios por CLUES">
+            <span id="sh-clues-folio-arrow" class="sh-arrow">▾</span>
+            <span id="sh-clues-folio-label">Folios por CLUES (Etapa 3) (0):</span>
+            <span id="sh-clues-folio-badge"></span>
+          </button>
           <button id="sh-clear-clues-folio" class="sh-btn sh-btn-xs">Limpiar</button>
         </div>
-        <textarea id="sh-clues-folio" class="sh-textarea" rows="3" placeholder="Pega 2 columnas de Excel: CLUES y Folio solicitud&#10;Ej: CSIMB001802	DIST140-239-2026"></textarea>
-        <div id="sh-clues-folio-status">Sin tabla cargada (los SHP sin folio quedarán vacíos).</div>
+        <div id="sh-clues-folio-body">
+          <textarea id="sh-clues-folio" class="sh-textarea" rows="3" placeholder="Pega 2 columnas de Excel: CLUES y Folio solicitud&#10;Ej: CSIMB001802	DIST140-239-2026"></textarea>
+          <div id="sh-clues-folio-status">Sin tabla cargada (los SHP sin folio quedarán vacíos).</div>
+        </div>
       </div>
 
       <div class="sh-divider"></div>
@@ -658,9 +712,13 @@
         <button id="sh-run-stage3" class="sh-btn sh-btn-amber" title="En Detalle de envíos: llena cada SHP y pausa para que confirmes Generar traslado">🚚 Traslado (Etapa 3)</button>
       </div>
 
-      <button id="sh-download-pdfs" class="sh-btn sh-btn-pdf" title="Solo en Salidas → Salida general (1 búsqueda rápida, guarda como SHP-XXXXXX.pdf)">📄 Descargar PDFs (Salida general)</button>
+      <button id="sh-download-pdfs" class="sh-btn sh-btn-pdf" title="Solo en Salidas → Salida general (1 búsqueda rápida, guarda como SHP-XXXXXX.pdf)">📄 Descargar PDFs</button>
 
       <div id="sh-log"><div class="sh-log-info">Listo. Configura tu usuario y pega tus filas de Excel.</div></div>
+      <div id="sh-stats-bar" class="sh-stats-bar">
+        <span id="sh-stats-records">Registros: 0</span>
+        <span id="sh-stats-pieces">Piezas: 0</span>
+      </div>
     </div>
   `;
   document.body.appendChild(panel);
@@ -672,7 +730,10 @@
   const $user = panel.querySelector('#sh-user');
   const $onlyClues = panel.querySelector('#sh-only-clues');
   const $cluesFolioWrap = panel.querySelector('#sh-clues-folio-wrap');
+  const $toggleCluesFolio = panel.querySelector('#sh-toggle-clues-folio');
+  const $cluesFolioArrow = panel.querySelector('#sh-clues-folio-arrow');
   const $cluesFolioLabel = panel.querySelector('#sh-clues-folio-label');
+  const $cluesFolioBadge = panel.querySelector('#sh-clues-folio-badge');
   const $cluesFolio = panel.querySelector('#sh-clues-folio');
   const $clearCluesFolio = panel.querySelector('#sh-clear-clues-folio');
   const $cluesFolioStatus = panel.querySelector('#sh-clues-folio-status');
@@ -692,6 +753,9 @@
   const $runStage3 = panel.querySelector('#sh-run-stage3');
   const $downloadPdfs = panel.querySelector('#sh-download-pdfs');
   const $log = panel.querySelector('#sh-log');
+  const $statsBar = panel.querySelector('#sh-stats-bar');
+  const $statsRecords = panel.querySelector('#sh-stats-records');
+  const $statsPieces = panel.querySelector('#sh-stats-pieces');
 
   let parsedExcel = { items: [], groups: new Map(), clues: '', folio: '', mode: '' };
   let parsedCluesFolios = { map: new Map(), conflicts: [] };
@@ -826,11 +890,26 @@
   // =========================================================================
   // 7. SINCRONIZACIÓN DE UI Y ESTADO
   // =========================================================================
+  const fmtNum = (n) => Number(n || 0).toLocaleString('es-MX');
+
+  function updateStatsBar(recordsText, piecesText, tone = '') {
+    $statsRecords.textContent = recordsText;
+    $statsPieces.textContent = piecesText;
+    $statsBar.className = tone ? `sh-stats-bar ${tone}` : 'sh-stats-bar';
+  }
+
+  function applyCluesFolioCollapsed(collapsed) {
+    $cluesFolioWrap.classList.toggle('collapsed', Boolean(collapsed));
+    $cluesFolioArrow.textContent = collapsed ? '▸' : '▾';
+  }
+
   function refreshCluesFolioUI() {
     parsedCluesFolios = parseCluesFolioTable($cluesFolio.value);
     const total = parsedCluesFolios.map.size;
     $cluesFolioLabel.textContent = `Folios por CLUES (Etapa 3) (${total}):`;
     if (total === 0) {
+      $cluesFolioBadge.className = '';
+      $cluesFolioBadge.textContent = '';
       $cluesFolioStatus.className = '';
       $cluesFolioStatus.textContent = 'Sin tabla cargada (los SHP sin folio quedarán vacíos).';
       $cluesFolioStatus.title = '';
@@ -838,6 +917,8 @@
     }
     if (parsedCluesFolios.conflicts.length > 0) {
       const names = parsedCluesFolios.conflicts.map((c) => c.clues).join(', ');
+      $cluesFolioBadge.className = 'warn';
+      $cluesFolioBadge.textContent = '⚠';
       $cluesFolioStatus.className = 'warn';
       $cluesFolioStatus.textContent = `⚠ ${parsedCluesFolios.conflicts.length} CLUES con folios distintos: ${names}`;
       $cluesFolioStatus.title = parsedCluesFolios.conflicts
@@ -845,6 +926,8 @@
         .join('\n');
       return;
     }
+    $cluesFolioBadge.className = 'ok';
+    $cluesFolioBadge.textContent = '✔';
     $cluesFolioStatus.className = 'ok';
     $cluesFolioStatus.textContent = `✔ ${total} CLUES lista(s) para Etapa 3.`;
     $cluesFolioStatus.title = '';
@@ -883,10 +966,15 @@
     const list = parsedExcel.groups.get($fin.value) || parsedExcel.items;
     if (!list || !list.length) {
       $preview.textContent = '';
+      if (!runningTask) updateStatsBar('Registros: 0', 'Piezas: 0');
       return;
     }
     const f = list[0];
     $preview.textContent = `Ej (${parsedExcel.mode}): ${f.clave} | Lote ${f.lote} | ${f.caducidad} | ${f.qty} pzs`;
+    if (!runningTask) {
+      const totalPzs = list.reduce((s, x) => s + x.qty, 0);
+      updateStatsBar(`Registros: 0/${fmtNum(list.length)}`, `Piezas: 0/${fmtNum(totalPzs)}`);
+    }
   }
 
   function refreshExcelUI(keepSelectedFin = null) {
@@ -896,6 +984,7 @@
     if (parsedExcel.groups.size === 0) {
       $meta.textContent = 'Sin Excel pegado';
       $preview.textContent = '';
+      if (!runningTask) updateStatsBar('Registros: 0', 'Piezas: 0');
       const opt = document.createElement('option');
       opt.value = '';
       opt.textContent = '-- Selecciona Financiamiento --';
@@ -924,6 +1013,9 @@
   }
   if (typeof initState.onlyCurrentClues === 'boolean') $onlyClues.checked = initState.onlyCurrentClues;
   syncMultiCluesVisibility();
+  if (typeof initState.cluesFolioCollapsed === 'boolean') {
+    applyCluesFolioCollapsed(initState.cluesFolioCollapsed);
+  }
   if (typeof initState.cluesFolioText === 'string' && initState.cluesFolioText) {
     $cluesFolio.value = initState.cluesFolioText;
     refreshCluesFolioUI();
@@ -996,6 +1088,12 @@
   $onlyClues.addEventListener('change', () => {
     syncMultiCluesVisibility();
     saveState({ onlyCurrentClues: $onlyClues.checked });
+  });
+
+  $toggleCluesFolio.addEventListener('click', () => {
+    const collapsed = !$cluesFolioWrap.classList.contains('collapsed');
+    applyCluesFolioCollapsed(collapsed);
+    saveState({ cluesFolioCollapsed: collapsed });
   });
 
   $cluesFolio.addEventListener('input', () => {
@@ -1222,7 +1320,27 @@
     const issues = [];
     let okCount = 0;
 
+    const targetTotals = new Map();
+    let targetPieces = 0;
+    for (const r of rows) {
+      targetPieces += r.qty;
+      const k = stockKey(r.clave, r.lote, r.caducidad);
+      if (!targetTotals.has(k)) targetTotals.set(k, { clave: r.clave, lote: r.lote, cad: r.caducidad });
+    }
+    const refreshCaptureStats = (tone = 'active') => {
+      let scaldPieces = 0;
+      for (const entry of targetTotals.values()) {
+        scaldPieces += countQtyInScald(vm, entry.clave, entry.lote, entry.cad);
+      }
+      updateStatsBar(
+        `Registros: ${fmtNum(okCount)}/${fmtNum(rows.length)}`,
+        `Piezas: ${fmtNum(scaldPieces)}/${fmtNum(targetPieces)}`,
+        tone
+      );
+    };
+
     try {
+      refreshCaptureStats('active');
       log(`▶ Iniciando captura: ${finSelected} (${rows.length} filas)...`, 'blue');
 
       const funds = m.fiscalFoundList || [];
@@ -1257,6 +1375,7 @@
         if (needed <= 0) {
           log(`[${i + 1}/${rows.length}] ⏭ Ya capturada: ${row.clave} | Lote ${row.lote} (${existingQty} pzs)`, 'info');
           okCount++;
+          refreshCaptureStats('active');
           continue;
         }
 
@@ -1369,11 +1488,15 @@
             break;
           }
 
+          refreshCaptureStats('active');
           await sleep(180);
           await waitUntil(() => !vm.$data.processing && !m.loadingProducts, 8000, 120);
         }
 
-        if (!itemFailed && !stopFlag) okCount++;
+        if (!itemFailed && !stopFlag) {
+          okCount++;
+          refreshCaptureStats('active');
+        }
       }
 
       log('──────────────────────────────', 'info');
@@ -1392,6 +1515,7 @@
         }
       }
 
+      refreshCaptureStats(mismatches.length || stopFlag ? 'warn' : 'ok');
       log(`✔ Terminado: ${okCount}/${rows.length} filas procesadas.`, mismatches.length ? 'warn' : 'ok');
       if (issues.length) {
         log(`⚠ Revisar manualmente (${issues.length}):`, 'warn');
@@ -1607,10 +1731,28 @@
     return false;
   }
 
-  function findCardVmForList(cards, targetList, shp) {
+  function findCardVmForList(cards, targetList, shp, phaseLabel = '') {
+    // 1. Coincidencia exacta por referencia de lista (prop o data)
+    for (const c of cards) {
+      const dataList = c.$data?.shipmentList || c.$data?.shipments;
+      const propList = c.$props?.shipmentList || c.$props?.shipments;
+      if (dataList === targetList || propList === targetList) return c;
+    }
+    // 2. Coincidencia por título de sección / orden (evita elegir Recolección durante Validación)
+    if (phaseLabel) {
+      const wantVal = /VALIDA/.test(norm(phaseLabel));
+      const byTitle = cards.find((c) => {
+        const container = c.$el?.closest('.v-card, section, .container') || c.$el?.parentElement;
+        const txt = norm(container?.innerText || '').slice(0, 120);
+        return wantVal ? txt.includes('VALIDACION') : (txt.includes('RECOLECCION') && !txt.includes('VALIDACION'));
+      });
+      if (byTitle) return byTitle;
+      if (cards.length >= 2) return wantVal ? cards[1] : cards[0];
+    }
+    // 3. Respaldo por contenido del SHP
     for (const c of cards) {
       const list = c.$data?.shipmentList || c.$data?.shipments || [];
-      if (list === targetList || findItemByShp(list, shp)) return c;
+      if (findItemByShp(list, shp)) return c;
     }
     return null;
   }
@@ -1618,6 +1760,7 @@
   async function processPickingPhase(pvm, shps, phaseLabel, listKey) {
     let ok = 0;
     let cachedCards = getCardShipmentsVMs();
+    updateStatsBar(`${phaseLabel}: 0/${shps.length} SHP`, 'En proceso...', 'active');
     log(`▶ ${phaseLabel} (${shps.length} SHP)...`, 'blue');
 
     for (let i = 0; i < shps.length; i++) {
@@ -1626,7 +1769,7 @@
 
       let list = pvm.$data[listKey] || [];
       let item = findItemByShp(list, shp);
-      if (!item) {
+      if (!item && pvm.$data.loading) {
         await waitUntil(
           () => !pvm.$data.loading || Boolean(findItemByShp(pvm.$data[listKey] || [], shp)),
           4000,
@@ -1642,10 +1785,10 @@
       }
 
       cachedCards = cachedCards.filter((c) => c?.$el?.isConnected);
-      let cardVm = findCardVmForList(cachedCards, list, shp);
+      let cardVm = findCardVmForList(cachedCards, list, shp, phaseLabel);
       if (!cardVm) {
         cachedCards = getCardShipmentsVMs();
-        cardVm = findCardVmForList(cachedCards, list, shp);
+        cardVm = findCardVmForList(cachedCards, list, shp, phaseLabel);
       }
 
       log(`[${i + 1}/${shps.length}] Abriendo ${shp} en ${phaseLabel}...`, 'info');
@@ -1684,9 +1827,12 @@
       const closed = await waitUntil(isThisDialogClosed, 8000, 60);
       if (stopFlag) break;
       if (closed) {
+        // Esperar brevemente a que SCALD actualice la lista y retire el SHP cerrado (máx. 2s)
+        await waitUntil(() => !findItemByShp(pvm.$data[listKey] || [], shp), 2000, 80);
         ok++;
+        updateStatsBar(`${phaseLabel}: ${ok}/${shps.length} SHP`, `Último: ${shp}`, 'active');
         log(`✔ ${shp}: ${phaseLabel} finalizada (${pages} pág.).`, 'ok');
-        await sleep(80);
+        await sleep(100);
       } else {
         log(
           `⚠ ${shp}: La ventana tardó en cerrar (dialogPicking=${Boolean(pvm.$data.dialogPicking)}, loading=${Boolean(pvm.$data.loading)}).`,
@@ -1736,12 +1882,23 @@
       const recOk = await processPickingPhase(pvm, shps, 'Recolección', 'shipmentPickingList');
       let valOk = 0;
       if (!stopFlag) {
-        await waitUntil(() => {
-          const valList = pvm.$data.shipmentPickingValidateList || [];
-          return shps.some((s) => findItemByShp(valList, s)) || !pvm.$data.loading;
-        }, 5000, 80);
+        if (recOk > 0) {
+          log('⏳ Esperando que SCALD actualice la lista de Validación...', 'info');
+          await waitUntil(() => {
+            const valList = pvm.$data.shipmentPickingValidateList || [];
+            return shps.some((s) => Boolean(findItemByShp(valList, s)));
+          }, 8000, 120);
+          if (!stopFlag) {
+            await waitUntil(() => {
+              const valList = pvm.$data.shipmentPickingValidateList || [];
+              const foundCount = shps.filter((s) => Boolean(findItemByShp(valList, s))).length;
+              return foundCount >= recOk;
+            }, 2500, 120);
+          }
+        }
         valOk = await processPickingPhase(pvm, shps, 'Validación', 'shipmentPickingValidateList');
       }
+      updateStatsBar(`Etapa 2: ${recOk} Rec / ${valOk} Val`, `Cola: ${shps.length} SHP`, stopFlag ? 'warn' : 'ok');
       log(`🏁 Etapa 2 terminada: ${recOk} Recolección, ${valOk} Validación.`, 'ok');
     } catch (err) {
       log(`❌ Error en Etapa 2: ${err.message}`, 'err');
@@ -1916,6 +2073,7 @@
       const headerNote = $onlyClues.checked
         ? (folio ? `Etiqueta: ${folio}` : 'Sin Folio en Excel')
         : `Modo multi-CLUES (${parsedCluesFolios.map.size} CLUES en tabla)`;
+      updateStatsBar(`Traslados: 0/${shps.length} SHP`, `Pendientes: ${shps.length}`, 'active');
       log(`▶ Etapa 3 — Traslados (${shps.length} SHP) | ${headerNote}`, 'blue');
 
       for (let i = 0; i < shps.length; i++) {
@@ -1978,11 +2136,17 @@
         }
 
         done++;
+        updateStatsBar(`Traslados: ${done}/${shps.length} SHP`, `Pendientes: ${Math.max(0, shps.length - done)}`, 'active');
         log(`✔ ${shp} cerrado. Avanzando...`, 'ok');
         await sleep(150);
       }
 
-      if (!stopFlag) log(`🏁 Etapa 3 terminada (${done}/${shps.length} SHP procesados).`, 'ok');
+      if (!stopFlag) {
+        updateStatsBar(`Traslados: ${done}/${shps.length} SHP`, 'Completado', done === shps.length ? 'ok' : 'warn');
+        log(`🏁 Etapa 3 terminada (${done}/${shps.length} SHP procesados).`, 'ok');
+      } else {
+        updateStatsBar(`Traslados: ${done}/${shps.length} SHP`, 'Detenido', 'warn');
+      }
     } catch (err) {
       log(`❌ Error en Etapa 3: ${err.message}`, 'err');
     } finally {
@@ -2101,6 +2265,7 @@
     };
 
     try {
+      updateStatsBar(`PDFs: 0/${shps.length}`, `Restantes: ${shps.length}`, 'active');
       log(`▶ Guardando ${shps.length} PDF(s) directo en Descargas...`, 'blue');
 
       for (let i = 0; i < shps.length; i++) {
@@ -2138,6 +2303,7 @@
 
         if (gotPdf) {
           ok++;
+          updateStatsBar(`PDFs: ${ok}/${shps.length}`, `Restantes: ${Math.max(0, shps.length - ok)}`, 'active');
           log(`✔ [${i + 1}/${shps.length}] ${shp}.pdf guardado.`, 'ok');
           await sleep(300);
         } else {
@@ -2146,6 +2312,7 @@
       }
 
       // Nota: no limpiamos Buscar... a vacío para evitar que SCALD recargue los 236,000 registros y se trabe
+      updateStatsBar(`PDFs: ${ok}/${shps.length}`, stopFlag ? 'Detenido' : 'Completado', ok === shps.length && !stopFlag ? 'ok' : 'warn');
       log(`🏁 Descarga terminada: ${ok}/${shps.length} PDF(s).`, ok === shps.length ? 'ok' : 'warn');
     } catch (err) {
       log(`❌ Error descargando PDFs: ${err.message}`, 'err');
