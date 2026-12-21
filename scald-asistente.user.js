@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         SCALD Asistente v5
 // @namespace    https://chiapas.scald.com.mx/
-// @version      6.2
+// @version      6.3
 // @author       Alonso Ventura
 // @updateURL    https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
 // @downloadURL  https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
-// @description  Asistente completo para SCALD: Excel multi-formato, captura en 2° plano, ventana movible, perfil por usuario, Etapa 2 rápida (casilla general), Etapa 3 masiva y descarga rápida de PDFs renombrados a SHP.
+// @description  Asistente completo para SCALD: Excel multi-formato, captura en 2° plano, ventana movible/redimensionable, perfil por usuario, modo multi-CLUES, Etapa 2 rápida, Etapa 3 masiva, descarga de PDFs y enlace directo con VPI (Validación & Post-It).
 // @match        https://*.scald.com.mx/*
 // @grant        none
 // @run-at       document-idle
@@ -18,9 +18,11 @@
 
   const STORAGE_KEY = 'scald_asistente_v5_state';
   const RESUME_STAGE2_KEY = 'scald_asistente_resume_stage2';
-  const SCRIPT_VERSION = '6.2';
+  const SCRIPT_VERSION = '6.3';
   const UPDATE_RAW_URL = 'https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js';
   const UPDATE_CHECK_MS = 15 * 60 * 1000; // 15 minutos
+  const CTV_BASE_URL = 'http://127.0.0.1:18475';
+  const CTV_PROTOCOL_URL = 'ctv-studio://open';
   let stopFlag = false;
   let runningTask = false;
   let timerInterval = null;
@@ -531,7 +533,37 @@
       .sh-btn-purple { background: #7e3af2; flex: 1; }
       .sh-btn-amber { background: #d97706; flex: 1; }
       .sh-btn-blue { background: #2563eb; }
-      .sh-btn-pdf { background: #b91c1c; width: 100%; }
+      .sh-btn-pdf { background: #b91c1c; flex: 1; }
+      .sh-btn-ctv {
+        background: #2563eb;
+        padding: 6px 11px;
+        min-width: 44px;
+        position: relative;
+        font-size: 13px;
+      }
+      .sh-ctv-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ef4444;
+        border: 1px solid rgba(0,0,0,0.45);
+        display: inline-block;
+        flex-shrink: 0;
+      }
+      .sh-ctv-dot.online { background: #4ade80; box-shadow: 0 0 6px #4ade80; }
+      .sh-ctv-opt-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-top: -2px;
+      }
+      .sh-ctv-state {
+        font-size: 10px;
+        color: #f87171;
+        font-weight: 600;
+      }
+      .sh-ctv-state.online { color: #4ade80; }
       .sh-meta {
         font-size: 11px;
         color: #60a5fa;
@@ -673,7 +705,7 @@
       .sh-log-blue { color: #60a5fa; font-weight: 700; }
     </style>
     <div id="sh-header" title="Arrastra para mover la ventana">
-      <span>SCALD Asistente v6.2<span id="sh-title-update-dot" title="Nueva versión disponible"> 🆕</span></span>
+      <span>SCALD Asistente v6.3<span id="sh-title-update-dot" title="Nueva versión disponible"> 🆕</span></span>
       <div id="sh-header-btns">
         <button id="sh-min" title="Minimizar / Expandir">−</button>
         <button id="sh-close" title="Cerrar panel">×</button>
@@ -746,7 +778,18 @@
         <button id="sh-run-stage3" class="sh-btn sh-btn-amber" title="En Detalle de envíos: llena cada SHP y pausa para que confirmes Generar traslado">🚚 Traslado (Etapa 3)</button>
       </div>
 
-      <button id="sh-download-pdfs" class="sh-btn sh-btn-pdf" title="Solo en Salidas → Salida general (1 búsqueda rápida, guarda como SHP-XXXXXX.pdf)">📄 Descargar PDFs</button>
+      <div class="sh-row">
+        <button id="sh-download-pdfs" class="sh-btn sh-btn-pdf" title="Solo en Salidas → Salida general (guarda en Descargas como SHP-XXXXXX.pdf)">📄 Descargar PDFs</button>
+        <button id="sh-send-ctv" class="sh-btn sh-btn-ctv" title="Descargar PDFs y enviar a VPI — Validación & Post-It (si está cerrada, intenta abrirla)">
+          <span>➤</span><span id="sh-ctv-dot" class="sh-ctv-dot"></span>
+        </button>
+      </div>
+      <div class="sh-ctv-opt-row">
+        <label class="sh-check" title="Al enviar un lote nuevo con ➤, limpiar los PDFs anteriores en VPI (Validación & Post-It)">
+          <input id="sh-ctv-replace" type="checkbox" checked /> Limpiar lote anterior en VPI
+        </label>
+        <span id="sh-ctv-state" class="sh-ctv-state">● VPI cerrada</span>
+      </div>
 
       <div id="sh-log"><div class="sh-log-info">Listo. Configura tu usuario y pega tus filas de Excel.</div></div>
       <div id="sh-stats-bar" class="sh-stats-bar">
@@ -789,6 +832,10 @@
   const $runStage2 = panel.querySelector('#sh-run-stage2');
   const $runStage3 = panel.querySelector('#sh-run-stage3');
   const $downloadPdfs = panel.querySelector('#sh-download-pdfs');
+  const $sendCtv = panel.querySelector('#sh-send-ctv');
+  const $ctvDot = panel.querySelector('#sh-ctv-dot');
+  const $ctvReplace = panel.querySelector('#sh-ctv-replace');
+  const $ctvState = panel.querySelector('#sh-ctv-state');
   const $log = panel.querySelector('#sh-log');
   const $statsBar = panel.querySelector('#sh-stats-bar');
   const $statsRecords = panel.querySelector('#sh-stats-records');
@@ -835,6 +882,7 @@
     $runStage2.disabled = busy;
     $runStage3.disabled = busy;
     $downloadPdfs.disabled = busy;
+    $sendCtv.disabled = busy;
   }
 
   // =========================================================================
@@ -1049,6 +1097,7 @@
     applyPanelPosition(initState.panelPos.left, initState.panelPos.top);
   }
   if (typeof initState.onlyCurrentClues === 'boolean') $onlyClues.checked = initState.onlyCurrentClues;
+  if (typeof initState.ctvReplace === 'boolean') $ctvReplace.checked = initState.ctvReplace;
   syncMultiCluesVisibility();
   if (typeof initState.cluesFolioCollapsed === 'boolean') {
     applyCluesFolioCollapsed(initState.cluesFolioCollapsed);
@@ -1067,6 +1116,85 @@
   let updateCheckTimeout = null;
   let updateCheckInterval = null;
   let updateFound = false;
+  let ctvPingInterval = null;
+  let ctvOnline = false;
+
+  async function pingCtv(timeoutMs = 1200) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(`${CTV_BASE_URL}/api/ping`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      ctvOnline = Boolean(data && data.ok && data.app === 'ctv-studio');
+      $ctvDot.classList.toggle('online', ctvOnline);
+      $ctvState.classList.toggle('online', ctvOnline);
+      $ctvState.textContent = ctvOnline ? '● VPI conectada' : '● VPI cerrada';
+      return data;
+    } catch {
+      ctvOnline = false;
+      $ctvDot.classList.remove('online');
+      $ctvState.classList.remove('online');
+      $ctvState.textContent = '● VPI cerrada';
+      return null;
+    } finally {
+      if (t) clearTimeout(t);
+    }
+  }
+
+  function triggerCtvLaunch() {
+    try {
+      const a = document.createElement('a');
+      a.href = CTV_PROTOCOL_URL;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => a.remove(), 1000);
+    } catch {}
+  }
+
+  async function focusCtvWindow() {
+    try {
+      await fetch(`${CTV_BASE_URL}/api/focus`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+    } catch {}
+  }
+
+  async function uploadBlobToCtv(blob, filename, { replace = false, folio = '' } = {}) {
+    const fd = new FormData();
+    fd.append('files', blob, filename);
+    const params = new URLSearchParams({
+      replace: replace ? 'true' : 'false',
+      deduplicate: 'true',
+      source: 'scald'
+    });
+    if (folio) params.set('folio', folio);
+    const res = await fetch(`${CTV_BASE_URL}/api/pdfs/upload?${params.toString()}`, {
+      method: 'POST',
+      body: fd
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        if (j?.detail) detail = j.detail;
+      } catch {}
+      throw new Error(detail);
+    }
+    return await res.json();
+  }
+
+  pingCtv();
+  ctvPingInterval = setInterval(() => {
+    if (!document.hidden && panel.isConnected && !runningTask) pingCtv();
+  }, 8000);
 
   function compareVersions(a, b) {
     const pa = String(a || '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -1139,6 +1267,7 @@
     if (autoDetectInterval) { clearInterval(autoDetectInterval); autoDetectInterval = null; }
     if (updateCheckTimeout) { clearTimeout(updateCheckTimeout); updateCheckTimeout = null; }
     if (updateCheckInterval) { clearInterval(updateCheckInterval); updateCheckInterval = null; }
+    if (ctvPingInterval) { clearInterval(ctvPingInterval); ctvPingInterval = null; }
     if (resizeSaveTimeout) { clearTimeout(resizeSaveTimeout); resizeSaveTimeout = null; }
     if (panelResizeObserver) { try { panelResizeObserver.disconnect(); } catch {} panelResizeObserver = null; }
     document.removeEventListener('mousemove', onDocMouseMove);
@@ -1167,6 +1296,10 @@
   $onlyClues.addEventListener('change', () => {
     syncMultiCluesVisibility();
     saveState({ onlyCurrentClues: $onlyClues.checked });
+  });
+
+  $ctvReplace.addEventListener('change', () => {
+    saveState({ ctvReplace: $ctvReplace.checked });
   });
 
   $toggleCluesFolio.addEventListener('click', () => {
@@ -2347,7 +2480,17 @@
     return btns[1] || btns[0] || null;
   }
 
-  function triggerDirectPdfSave(url, filename, fallbackOpen) {
+  function resolveFolioForPdf(shp, rowObj) {
+    if ($onlyClues.checked) {
+      return parsedExcel.folio || '';
+    }
+    const clues = extractCluesFromText(rowObj?.destino || '') || shpCluesCache.get(shp) || '';
+    if (!clues) return '';
+    const folios = parsedCluesFolios.map.get(clues) || [];
+    return folios.length === 1 ? folios[0] : '';
+  }
+
+  function triggerDirectPdfSave(url, filename, fallbackOpen, onBlobReady = null) {
     const downloadBlobUrl = (blobUrl, revokeAfter = false) => {
       const a = document.createElement('a');
       a.__shDirectDownload = true;
@@ -2364,26 +2507,34 @@
       }, 3000);
     };
 
-    if (String(url).startsWith('blob:') || String(url).startsWith('data:')) {
+    const isInline = String(url).startsWith('blob:') || String(url).startsWith('data:');
+    if (isInline && typeof onBlobReady !== 'function') {
       downloadBlobUrl(url, false);
-      return;
+      return Promise.resolve();
     }
 
-    fetch(url, { credentials: 'include' })
+    return fetch(url, isInline ? {} : { credentials: 'include' })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.blob();
       })
-      .then((blob) => {
+      .then(async (blob) => {
         const objUrl = URL.createObjectURL(blob);
         downloadBlobUrl(objUrl, true);
+        if (typeof onBlobReady === 'function') {
+          await onBlobReady(blob);
+        }
       })
       .catch(() => {
-        if (typeof fallbackOpen === 'function') fallbackOpen(url, '_blank');
+        if (isInline) {
+          downloadBlobUrl(url, false);
+        } else if (typeof fallbackOpen === 'function') {
+          fallbackOpen(url, '_blank');
+        }
       });
   }
 
-  async function runDownloadPdfs() {
+  async function runDownloadPdfs(sendToCtv = false) {
     const table = isSalidasTableVisible();
     if (!table) {
       log('⚠ Ve primero a "Salidas → Salida general" para descargar los PDFs rápidamente.', 'warn');
@@ -2401,20 +2552,69 @@
     clearLog();
     startTimer();
 
+    let ctvReady = false;
+    let ctvSent = 0;
+    let firstCtvUpload = true;
+
+    if (sendToCtv) {
+      log('🔌 Verificando conexión con VPI (Validación & Post-It)...', 'blue');
+      let ping = await pingCtv(1500);
+      if (!ping) {
+        log('🚀 VPI está cerrada. Intentando abrirla automáticamente...', 'info');
+        triggerCtvLaunch();
+        const startWait = Date.now();
+        while (!stopFlag && Date.now() - startWait < 16000) {
+          await sleep(700);
+          ping = await pingCtv(1200);
+          if (ping) break;
+        }
+      }
+      if (ping && ping.ok) {
+        ctvReady = true;
+        log('🟢 VPI conectada. Se guardarán en Descargas y se enviarán directo.', 'ok');
+      } else if (!stopFlag) {
+        log('⚠ No se detectó VPI. Se guardarán solo en Descargas.', 'warn');
+      }
+    }
+
     let ok = 0;
     const searchInput = findSalidasSearchInput(table);
 
     let activePdfShp = null;
+    let activePdfFolio = '';
     let interceptedCount = 0;
+    let pendingUploadPromise = null;
     const origWindowOpen = window.open;
     const origAnchorClick = HTMLAnchorElement.prototype.click;
+
+    const handleBlobForCtv = async (blob, targetShp, targetFolio) => {
+      if (!ctvReady) return;
+      try {
+        const doReplace = firstCtvUpload && $ctvReplace.checked;
+        await uploadBlobToCtv(blob, `${targetShp}.pdf`, {
+          replace: doReplace,
+          folio: targetFolio
+        });
+        firstCtvUpload = false;
+        ctvSent++;
+        log(`➤ ${targetShp}.pdf enviado a VPI${targetFolio ? ` (Folio: ${targetFolio})` : ''}.`, 'ok');
+      } catch (err) {
+        log(`⚠ ${targetShp}.pdf guardado en Descargas, pero falló envío a VPI: ${err.message}`, 'warn');
+      }
+    };
 
     window.open = function (url, target, features) {
       if (activePdfShp && url) {
         const targetShp = activePdfShp;
+        const targetFolio = activePdfFolio;
         activePdfShp = null;
         interceptedCount++;
-        triggerDirectPdfSave(url, `${targetShp}.pdf`, origWindowOpen.bind(window));
+        pendingUploadPromise = triggerDirectPdfSave(
+          url,
+          `${targetShp}.pdf`,
+          origWindowOpen.bind(window),
+          ctvReady ? (blob) => handleBlobForCtv(blob, targetShp, targetFolio) : null
+        );
         return null;
       }
       return origWindowOpen.call(window, url, target, features);
@@ -2423,17 +2623,33 @@
     HTMLAnchorElement.prototype.click = function () {
       if (activePdfShp && !this.__shDirectDownload && this.href && (this.href.startsWith('blob:') || /\.pdf(\?|$)/i.test(this.href) || this.hasAttribute('download'))) {
         const targetShp = activePdfShp;
+        const targetFolio = activePdfFolio;
+        const href = this.href;
         activePdfShp = null;
         interceptedCount++;
         this.download = `${targetShp}.pdf`;
         this.removeAttribute('target');
+        if (ctvReady) {
+          const isInline = href.startsWith('blob:') || href.startsWith('data:');
+          pendingUploadPromise = fetch(href, isInline ? {} : { credentials: 'include' })
+            .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+            .then((blob) => handleBlobForCtv(blob, targetShp, targetFolio))
+            .catch((err) => {
+              log(`⚠ ${targetShp}.pdf guardado en Descargas, pero falló envío a VPI: ${err.message}`, 'warn');
+            });
+        }
       }
       return origAnchorClick.call(this);
     };
 
     try {
       updateStatsBar(`PDFs: 0/${shps.length}`, `Restantes: ${shps.length}`, 'active');
-      log(`▶ Guardando ${shps.length} PDF(s) directo en Descargas...`, 'blue');
+      log(
+        ctvReady
+          ? `▶ Descargando y enviando ${shps.length} PDF(s) a VPI...`
+          : `▶ Guardando ${shps.length} PDF(s) directo en Descargas...`,
+        'blue'
+      );
 
       for (let i = 0; i < shps.length; i++) {
         if (stopFlag) break;
@@ -2460,7 +2676,9 @@
         }
 
         const beforeIntercept = interceptedCount;
+        pendingUploadPromise = null;
         activePdfShp = shp;
+        activePdfFolio = resolveFolioForPdf(shp, rowObj);
         log(`📄 [${i + 1}/${shps.length}] Solicitando ${shp}.pdf (${rowObj.estatus})...`, 'info');
         pdfBtn.click();
 
@@ -2469,26 +2687,48 @@
         if (stopFlag) break;
 
         if (gotPdf) {
+          if (pendingUploadPromise) {
+            try { await pendingUploadPromise; } catch {}
+            pendingUploadPromise = null;
+          }
           ok++;
-          updateStatsBar(`PDFs: ${ok}/${shps.length}`, `Restantes: ${Math.max(0, shps.length - ok)}`, 'active');
+          updateStatsBar(
+            `PDFs: ${ok}/${shps.length}`,
+            ctvReady ? `VPI: ${ctvSent}/${shps.length}` : `Restantes: ${Math.max(0, shps.length - ok)}`,
+            'active'
+          );
           log(`✔ [${i + 1}/${shps.length}] ${shp}.pdf guardado.`, 'ok');
-          await sleep(300);
+          await sleep(250);
         } else {
           log(`⚠ [${i + 1}/${shps.length}] ${shp}: No se detectó la descarga del PDF en 20s.`, 'warn');
         }
       }
 
       // Nota: no limpiamos Buscar... a vacío para evitar que SCALD recargue los 236,000 registros y se trabe
-      updateStatsBar(`PDFs: ${ok}/${shps.length}`, stopFlag ? 'Detenido' : 'Completado', ok === shps.length && !stopFlag ? 'ok' : 'warn');
-      log(`🏁 Descarga terminada: ${ok}/${shps.length} PDF(s).`, ok === shps.length ? 'ok' : 'warn');
+      if (ctvReady && ctvSent > 0 && !stopFlag) {
+        await focusCtvWindow();
+      }
+      updateStatsBar(
+        `PDFs: ${ok}/${shps.length}`,
+        ctvReady ? `VPI: ${ctvSent} enviado(s)` : (stopFlag ? 'Detenido' : 'Completado'),
+        ok === shps.length && !stopFlag ? 'ok' : 'warn'
+      );
+      log(
+        ctvReady
+          ? `🏁 Terminado: ${ok}/${shps.length} en Descargas | ${ctvSent} enviados a VPI.`
+          : `🏁 Descarga terminada: ${ok}/${shps.length} PDF(s).`,
+        ok === shps.length ? 'ok' : 'warn'
+      );
     } catch (err) {
       log(`❌ Error descargando PDFs: ${err.message}`, 'err');
     } finally {
-      // Esperar hasta que todos los PDFs solicitados (incluidos los grandes de 10+ páginas) lleguen y se guarden
+      if (pendingUploadPromise) {
+        try { await pendingUploadPromise; } catch {}
+      }
       if (ok > 0 && interceptedCount < ok) {
         await waitUntil(() => interceptedCount >= ok, 18000, 200);
       }
-      await sleep(500);
+      await sleep(400);
       activePdfShp = null;
       window.open = origWindowOpen;
       HTMLAnchorElement.prototype.click = origAnchorClick;
@@ -2497,5 +2737,6 @@
     }
   }
 
-  $downloadPdfs.addEventListener('click', runDownloadPdfs);
+  $downloadPdfs.addEventListener('click', () => runDownloadPdfs(false));
+  $sendCtv.addEventListener('click', () => runDownloadPdfs(true));
 })();
