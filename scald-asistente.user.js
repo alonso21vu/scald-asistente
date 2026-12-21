@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SCALD Asistente v5
 // @namespace    https://chiapas.scald.com.mx/
-// @version      6.1
+// @version      6.2
 // @author       Alonso Ventura
 // @updateURL    https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
 // @downloadURL  https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
@@ -17,6 +17,10 @@
   if (document.getElementById('scald-helper-panel')) return;
 
   const STORAGE_KEY = 'scald_asistente_v5_state';
+  const RESUME_STAGE2_KEY = 'scald_asistente_resume_stage2';
+  const SCRIPT_VERSION = '6.2';
+  const UPDATE_RAW_URL = 'https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js';
+  const UPDATE_CHECK_MS = 15 * 60 * 1000; // 15 minutos
   let stopFlag = false;
   let runningTask = false;
   let timerInterval = null;
@@ -636,6 +640,32 @@
       .sh-stats-bar.active { border-color: #1e4b8f; color: #93c5fd; }
       .sh-stats-bar.ok { border-color: #1f5c34; color: #4ade80; }
       .sh-stats-bar.warn { border-color: #785012; color: #fbbf24; }
+      #sh-update-banner {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        background: #123524;
+        border: 1px solid #22863a;
+        border-radius: 6px;
+        padding: 5px 7px;
+        color: #bbf7d0;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      #sh-update-banner.visible { display: flex; }
+      #sh-update-link {
+        text-decoration: none;
+        padding: 3px 8px;
+        font-size: 10.5px;
+        flex: 0 0 auto;
+      }
+      #sh-title-update-dot {
+        display: none;
+        margin-left: 4px;
+        font-size: 11px;
+      }
+      #sh-title-update-dot.visible { display: inline; }
       .sh-log-info { color: #cbd5e1; }
       .sh-log-ok { color: #4ade80; }
       .sh-log-warn { color: #fbbf24; }
@@ -643,13 +673,17 @@
       .sh-log-blue { color: #60a5fa; font-weight: 700; }
     </style>
     <div id="sh-header" title="Arrastra para mover la ventana">
-      <span>SCALD Asistente v6.1</span>
+      <span>SCALD Asistente v6.2<span id="sh-title-update-dot" title="Nueva versión disponible"> 🆕</span></span>
       <div id="sh-header-btns">
         <button id="sh-min" title="Minimizar / Expandir">−</button>
         <button id="sh-close" title="Cerrar panel">×</button>
       </div>
     </div>
     <div id="sh-body">
+      <div id="sh-update-banner">
+        <span id="sh-update-text">🆕 Nueva versión disponible</span>
+        <a id="sh-update-link" class="sh-btn sh-btn-green" href="${UPDATE_RAW_URL}" target="_blank" rel="noopener">Actualizar</a>
+      </div>
       <div class="sh-row">
         <input id="sh-user" class="sh-input" type="text" placeholder="Tu usuario SCALD (ej. LUIS ALONSO)" title="Nombre tal como aparece en 'Generado por'" />
         <label class="sh-check" title="Marcado: filtra SHPs por la CLUES del Excel y usa un solo Folio. Desmarcado: modo multi-CLUES (muestra tabla CLUES y Folio para Etapa 3).">
@@ -725,6 +759,9 @@
 
   // Referencias UI
   const $header = panel.querySelector('#sh-header');
+  const $titleUpdateDot = panel.querySelector('#sh-title-update-dot');
+  const $updateBanner = panel.querySelector('#sh-update-banner');
+  const $updateText = panel.querySelector('#sh-update-text');
   const $minBtn = panel.querySelector('#sh-min');
   const $closeBtn = panel.querySelector('#sh-close');
   const $user = panel.querySelector('#sh-user');
@@ -1027,6 +1064,46 @@
   }
   let autoUserTimeout = null;
   let autoDetectInterval = null;
+  let updateCheckTimeout = null;
+  let updateCheckInterval = null;
+  let updateFound = false;
+
+  function compareVersions(a, b) {
+    const pa = String(a || '').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || '').split('.').map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const diff = (pa[i] || 0) - (pb[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+
+  async function checkForScriptUpdate() {
+    if (updateFound || runningTask || document.hidden || !panel.isConnected) return;
+    try {
+      const res = await fetch(`${UPDATE_RAW_URL}?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const text = await res.text();
+      const m = text.match(/\/\/\s*@version\s+([^\s]+)/i);
+      const remoteVer = m ? m[1].trim() : '';
+      if (remoteVer && compareVersions(remoteVer, SCRIPT_VERSION) > 0) {
+        updateFound = true;
+        $updateText.textContent = `🆕 Nueva versión v${remoteVer} disponible`;
+        $updateBanner.classList.add('visible');
+        $titleUpdateDot.classList.add('visible');
+        if (updateCheckInterval) {
+          clearInterval(updateCheckInterval);
+          updateCheckInterval = null;
+        }
+      }
+    } catch {}
+  }
+
+  updateCheckTimeout = setTimeout(() => {
+    checkForScriptUpdate();
+    updateCheckInterval = setInterval(checkForScriptUpdate, UPDATE_CHECK_MS);
+  }, 8000);
   if (initState.userName) {
     $user.value = initState.userName;
   } else {
@@ -1060,6 +1137,8 @@
     stopTimer();
     if (autoUserTimeout) { clearTimeout(autoUserTimeout); autoUserTimeout = null; }
     if (autoDetectInterval) { clearInterval(autoDetectInterval); autoDetectInterval = null; }
+    if (updateCheckTimeout) { clearTimeout(updateCheckTimeout); updateCheckTimeout = null; }
+    if (updateCheckInterval) { clearInterval(updateCheckInterval); updateCheckInterval = null; }
     if (resizeSaveTimeout) { clearTimeout(resizeSaveTimeout); resizeSaveTimeout = null; }
     if (panelResizeObserver) { try { panelResizeObserver.disconnect(); } catch {} panelResizeObserver = null; }
     document.removeEventListener('mousemove', onDocMouseMove);
@@ -1843,6 +1922,22 @@
     return ok;
   }
 
+  function getCurrentWarehouseName() {
+    const sel = document.querySelector(
+      'header .v-select__selection, .v-app-bar .v-select__selection, .v-toolbar .v-select__selection'
+    );
+    if (sel?.innerText?.trim()) return sel.innerText.trim();
+    const inp = document.querySelector(
+      'header .v-select input, .v-app-bar .v-select input, .v-toolbar .v-select input'
+    );
+    return (inp?.value || '').trim();
+  }
+
+  function isDefaultMacrocedisWarehouse(name) {
+    const n = norm(name);
+    return !n || n.includes('CC0002') || n.includes('PENSIV MACROCEDIS');
+  }
+
   async function runStage2Batch() {
     const pvm = getPickingVM();
 
@@ -1883,17 +1978,43 @@
       let valOk = 0;
       if (!stopFlag) {
         if (recOk > 0) {
-          log('⏳ Esperando que SCALD actualice la lista de Validación...', 'info');
-          await waitUntil(() => {
+          const countInVal = () => {
             const valList = pvm.$data.shipmentPickingValidateList || [];
-            return shps.some((s) => Boolean(findItemByShp(valList, s)));
-          }, 8000, 120);
-          if (!stopFlag) {
-            await waitUntil(() => {
-              const valList = pvm.$data.shipmentPickingValidateList || [];
-              const foundCount = shps.filter((s) => Boolean(findItemByShp(valList, s))).length;
-              return foundCount >= recOk;
-            }, 2500, 120);
+            return shps.filter((s) => Boolean(findItemByShp(valList, s))).length;
+          };
+
+          log('⏳ Esperando que SCALD actualice Validación de Recolección...', 'info');
+          await waitUntil(() => countInVal() > 0, 2500, 120);
+
+          // Opción 1: llamar al método interno updateOrigin() de SCALD sin recargar toda la página
+          if (!stopFlag && countInVal() < recOk && typeof pvm.updateOrigin === 'function') {
+            log('🔄 Refrescando lista de Validación desde SCALD...', 'info');
+            try { await pvm.updateOrigin(); } catch {}
+            await waitUntil(() => countInVal() > 0, 4500, 120);
+            if (!stopFlag && countInVal() > 0 && countInVal() < recOk) {
+              await waitUntil(() => countInVal() >= recOk, 2000, 120);
+            }
+          }
+
+          // Opción 2 (respaldo): solo recargar si está en PENSIV MACROCEDIS (CC0002);
+          // en otros almacenes (ej. UMM1) NUNCA hacer F5 porque SCALD los regresaría a CC0002
+          if (!stopFlag && countInVal() === 0) {
+            const currentWh = getCurrentWarehouseName();
+            if (!isDefaultMacrocedisWarehouse(currentWh)) {
+              log(`⚠ Almacén "${currentWh}": no se recarga la página para no cambiar tu almacén. Refresca la sección manualmente y vuelve a pulsar Etapa 2.`, 'warn');
+            } else {
+              try {
+                sessionStorage.setItem(RESUME_STAGE2_KEY, JSON.stringify({
+                  shps,
+                  recOk,
+                  ts: Date.now()
+                }));
+                log('🔄 Recargando página para cargar Validación (continuará automáticamente)...', 'warn');
+                await sleep(300);
+                window.location.reload();
+                return;
+              } catch {}
+            }
           }
         }
         valOk = await processPickingPhase(pvm, shps, 'Validación', 'shipmentPickingValidateList');
@@ -1909,6 +2030,52 @@
   }
 
   $runStage2.addEventListener('click', runStage2Batch);
+
+  // Reanudación automática de Validación tras recarga (F5) de Etapa 2
+  async function tryResumeStage2Validation() {
+    let saved = null;
+    try {
+      const raw = sessionStorage.getItem(RESUME_STAGE2_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(RESUME_STAGE2_KEY);
+      saved = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!saved || !Array.isArray(saved.shps) || !saved.shps.length) return;
+    if (Date.now() - (saved.ts || 0) > 90000) return;
+
+    stopFlag = false;
+    setBusy(true);
+    clearLog();
+    startTimer();
+    try {
+      log('🔄 Página recargada: esperando lista de Validación de Recolección...', 'blue');
+      let pvm = null;
+      await waitUntil(() => {
+        pvm = getPickingVM();
+        if (!pvm) return false;
+        const valList = pvm.$data.shipmentPickingValidateList || [];
+        return saved.shps.some((s) => Boolean(findItemByShp(valList, s)));
+      }, 15000, 200);
+
+      if (!pvm || stopFlag) {
+        if (!stopFlag) log('⚠ No se detectó la pantalla de Recolección tras recargar.', 'warn');
+        return;
+      }
+
+      const valOk = await processPickingPhase(pvm, saved.shps, 'Validación', 'shipmentPickingValidateList');
+      const recOk = Number(saved.recOk) || 0;
+      updateStatsBar(`Etapa 2: ${recOk} Rec / ${valOk} Val`, `Cola: ${saved.shps.length} SHP`, stopFlag ? 'warn' : 'ok');
+      log(`🏁 Etapa 2 terminada: ${recOk} Recolección, ${valOk} Validación.`, 'ok');
+    } catch (err) {
+      log(`❌ Error al reanudar Validación: ${err.message}`, 'err');
+    } finally {
+      stopTimer();
+      setBusy(false);
+    }
+  }
+  setTimeout(tryResumeStage2Validation, 1200);
 
   // =========================================================================
   // 11. ETAPA 3 MASIVA — DETALLE DE ENVÍOS (PAUSA EN CADA MODAL PARA ETIQUETA)
