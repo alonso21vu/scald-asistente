@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         SCALD Asistente v5
 // @namespace    https://chiapas.scald.com.mx/
-// @version      6.3
+// @version      6.4
 // @author       Alonso Ventura
 // @updateURL    https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
 // @downloadURL  https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
-// @description  Asistente completo para SCALD: Excel multi-formato, captura en 2° plano, ventana movible/redimensionable, perfil por usuario, modo multi-CLUES, Etapa 2 rápida, Etapa 3 masiva, descarga de PDFs y enlace directo con VPI (Validación & Post-It).
+// @description  integración con PULSO MC.
 // @match        https://*.scald.com.mx/*
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      2.24.65.84
+// @sandbox      raw
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -18,11 +20,13 @@
 
   const STORAGE_KEY = 'scald_asistente_v5_state';
   const RESUME_STAGE2_KEY = 'scald_asistente_resume_stage2';
-  const SCRIPT_VERSION = '6.3';
+  const SCRIPT_VERSION = '6.4';
   const UPDATE_RAW_URL = 'https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js';
   const UPDATE_CHECK_MS = 15 * 60 * 1000; // 15 minutos
   const CTV_BASE_URL = 'http://127.0.0.1:18475';
   const CTV_PROTOCOL_URL = 'ctv-studio://open';
+  const PULSO_BASE_URL = 'http://2.24.65.84:8095';
+  const PULSO_TIMEOUT_MS = 4000;
   let stopFlag = false;
   let runningTask = false;
   let timerInterval = null;
@@ -564,6 +568,22 @@
         font-weight: 600;
       }
       .sh-ctv-state.online { color: #4ade80; }
+      #sh-pulso-row {
+        display: none;
+        align-items: center;
+        gap: 6px;
+      }
+      #sh-pulso-row.visible { display: flex; }
+      #sh-pulso-toggle {
+        flex-shrink: 0;
+        padding: 4px 6px;
+        font-size: 10.5px;
+      }
+      #sh-pulso-toggle.ready {
+        background: #14432a;
+        color: #86efac;
+        border: 1px solid #22863a;
+      }
       .sh-meta {
         font-size: 11px;
         color: #60a5fa;
@@ -705,7 +725,7 @@
       .sh-log-blue { color: #60a5fa; font-weight: 700; }
     </style>
     <div id="sh-header" title="Arrastra para mover la ventana">
-      <span>SCALD Asistente v6.3<span id="sh-title-update-dot" title="Nueva versión disponible"> 🆕</span></span>
+      <span>SCALD Asistente v6.4<span id="sh-title-update-dot" title="Nueva versión disponible"> 🆕</span></span>
       <div id="sh-header-btns">
         <button id="sh-min" title="Minimizar / Expandir">−</button>
         <button id="sh-close" title="Cerrar panel">×</button>
@@ -718,9 +738,14 @@
       </div>
       <div class="sh-row">
         <input id="sh-user" class="sh-input" type="text" placeholder="Tu usuario SCALD (ej. LUIS ALONSO)" title="Nombre tal como aparece en 'Generado por'" />
+        <button id="sh-pulso-toggle" type="button" class="sh-btn sh-btn-xs" title="Configurar token personal de PULSO MC">🔑 PULSO</button>
         <label class="sh-check" title="Marcado: filtra SHPs por la CLUES del Excel y usa un solo Folio. Desmarcado: modo multi-CLUES (muestra tabla CLUES y Folio para Etapa 3).">
           <input id="sh-only-clues" type="checkbox" checked /> Solo CLUES
         </label>
+      </div>
+      <div id="sh-pulso-row">
+        <input id="sh-pulso-token" class="sh-input" type="password" placeholder="Pega tu token personal de PULSO MC..." title="Se obtiene en PULSO → Despacho → Extensión SCALD" autocomplete="off" />
+        <button id="sh-pulso-save" type="button" class="sh-btn sh-btn-xs sh-btn-blue">Guardar</button>
       </div>
 
       <div id="sh-clues-folio-wrap">
@@ -808,6 +833,10 @@
   const $minBtn = panel.querySelector('#sh-min');
   const $closeBtn = panel.querySelector('#sh-close');
   const $user = panel.querySelector('#sh-user');
+  const $pulsoToggle = panel.querySelector('#sh-pulso-toggle');
+  const $pulsoRow = panel.querySelector('#sh-pulso-row');
+  const $pulsoToken = panel.querySelector('#sh-pulso-token');
+  const $pulsoSave = panel.querySelector('#sh-pulso-save');
   const $onlyClues = panel.querySelector('#sh-only-clues');
   const $cluesFolioWrap = panel.querySelector('#sh-clues-folio-wrap');
   const $toggleCluesFolio = panel.querySelector('#sh-toggle-clues-folio');
@@ -1292,6 +1321,62 @@
     panel.remove();
   });
 
+  function updatePulsoButtonState() {
+    const hasToken = Boolean(($pulsoToken.value || '').trim());
+    $pulsoToggle.classList.toggle('ready', hasToken);
+    $pulsoToggle.textContent = hasToken ? '🔑 PULSO ●' : '🔑 PULSO';
+    $pulsoToggle.title = hasToken
+      ? 'Token PULSO configurado (clic para ver/cambiar)'
+      : 'Configurar token personal de PULSO MC';
+  }
+
+  function pulsoPost(path, payload, token, timeoutMs = PULSO_TIMEOUT_MS) {
+    return new Promise((resolve) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        resolve({ ok: false, status: 0, data: null, error: 'GM_xmlhttpRequest no disponible' });
+        return;
+      }
+      try {
+        GM_xmlhttpRequest({
+          method: 'POST',
+          url: `${PULSO_BASE_URL}${path}`,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Pulso-Ext-Token': token
+          },
+          data: JSON.stringify(payload),
+          timeout: timeoutMs,
+          onload: (res) => {
+            let data = null;
+            try { data = JSON.parse(res.responseText || 'null'); } catch {}
+            resolve({ ok: res.status >= 200 && res.status < 300, status: res.status, data, error: '' });
+          },
+          onerror: () => resolve({ ok: false, status: 0, data: null, error: 'Error de red' }),
+          ontimeout: () => resolve({ ok: false, status: 0, data: null, error: 'Timeout' })
+        });
+      } catch (err) {
+        resolve({ ok: false, status: 0, data: null, error: err?.message || 'Error inesperado' });
+      }
+    });
+  }
+
+  if (typeof initState.pulsoToken === 'string' && initState.pulsoToken) {
+    $pulsoToken.value = initState.pulsoToken;
+  }
+  updatePulsoButtonState();
+
+  $pulsoToggle.addEventListener('click', () => {
+    $pulsoRow.classList.toggle('visible');
+  });
+
+  $pulsoSave.addEventListener('click', () => {
+    const tok = ($pulsoToken.value || '').trim();
+    saveState({ pulsoToken: tok });
+    updatePulsoButtonState();
+    $pulsoRow.classList.remove('visible');
+    log(tok ? '🔑 Token de PULSO guardado.' : '🔑 Token de PULSO eliminado.', tok ? 'ok' : 'info');
+  });
+
   $user.addEventListener('input', () => saveState({ userName: $user.value.trim() }));
   $onlyClues.addEventListener('change', () => {
     syncMultiCluesVisibility();
@@ -1526,6 +1611,30 @@
     setBusy(true);
     clearLog();
     startTimer();
+
+    // Candado PULSO MC (Fail-Open: solo HTTP 403 real bloquea la captura)
+    const pulsoToken = ($pulsoToken.value || '').trim();
+    if (pulsoToken && (parsedExcel.folio || parsedExcel.clues)) {
+      log('🔒 Verificando folio en PULSO MC...', 'info');
+      const vRes = await pulsoPost('/api/ext/pickings/verify', {
+        folio: parsedExcel.folio || '',
+        clues: parsedExcel.clues || ''
+      }, pulsoToken);
+      if (vRes.status === 403) {
+        const reason = vRes.data?.reason || vRes.data?.detail || 'Folio bloqueado por PULSO MC.';
+        log(`⛔ ${reason}`, 'err');
+        stopTimer();
+        setBusy(false);
+        return;
+      }
+      if (vRes.ok) {
+        log('✔ PULSO: folio verificado.', 'ok');
+      } else {
+        log(`⚠ PULSO no respondió (${vRes.status || vRes.error || 'sin conexión'}). Capturando normal...`, 'warn');
+      }
+    } else if (!pulsoToken) {
+      log('ℹ Sin token de PULSO configurado — capturando normal.', 'info');
+    }
 
     const rows = parsedExcel.groups.get(finSelected);
     const m = vm.$data.modelStartingOrder;
@@ -2362,6 +2471,7 @@
     startTimer();
 
     let done = 0;
+    const completedByFolio = new Map();
     try {
       let cardEnv = getCardShipmentsVMs()[0] || null;
       const getEnviosItem = (shp) => {
@@ -2436,6 +2546,17 @@
         }
 
         done++;
+        if (resolved.folio) {
+          const gKey = `${norm(resolved.folio)}||${norm(resolved.clues || '')}`;
+          if (!completedByFolio.has(gKey)) {
+            completedByFolio.set(gKey, {
+              folio: resolved.folio,
+              clues: resolved.clues || '',
+              shps: []
+            });
+          }
+          completedByFolio.get(gKey).shps.push(shp);
+        }
         updateStatsBar(`Traslados: ${done}/${shps.length} SHP`, `Pendientes: ${Math.max(0, shps.length - done)}`, 'active');
         log(`✔ ${shp} cerrado. Avanzando...`, 'ok');
         await sleep(150);
@@ -2444,6 +2565,27 @@
       if (!stopFlag) {
         updateStatsBar(`Traslados: ${done}/${shps.length} SHP`, 'Completado', done === shps.length ? 'ok' : 'warn');
         log(`🏁 Etapa 3 terminada (${done}/${shps.length} SHP procesados).`, 'ok');
+
+        // Reporte automático a PULSO MC (1 POST /complete por cada folio único cerrado)
+        const pulsoToken = ($pulsoToken.value || '').trim();
+        if (pulsoToken && done > 0 && completedByFolio.size > 0) {
+          const hadWarnings = done < shps.length;
+          for (const grp of completedByFolio.values()) {
+            const cRes = await pulsoPost('/api/ext/pickings/complete', {
+              folio: grp.folio,
+              clues: grp.clues,
+              scald_orden_id: grp.shps.join(', '),
+              had_warnings: hadWarnings
+            }, pulsoToken);
+            if (cRes.ok && cRes.data) {
+              const cred = cRes.data.credits_awarded ?? 0;
+              const pct = cRes.data.event_progress_pct != null ? ` | Avance: ${cRes.data.event_progress_pct}%` : '';
+              log(`🏆 PULSO (${grp.folio}): +${cred} crédito(s)${pct}`, 'ok');
+            } else {
+              log(`⚠ PULSO no registró cierre de ${grp.folio} (${cRes.status || cRes.error || 'sin conexión'}).`, 'warn');
+            }
+          }
+        }
       } else {
         updateStatsBar(`Traslados: ${done}/${shps.length} SHP`, 'Detenido', 'warn');
       }
