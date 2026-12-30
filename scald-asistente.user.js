@@ -1,14 +1,16 @@
 // ==UserScript==
 // @name         SCALD Asistente v5
 // @namespace    https://chiapas.scald.com.mx/
-// @version      6.4
+// @version      6.5
 // @author       Alonso Ventura
 // @updateURL    https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
 // @downloadURL  https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js
-// @description  integración con PULSO MC.
+// @description  Asistente completo para SCALD: Excel multi-formato, captura en 2° plano, ventana movible/redimensionable, perfil por usuario, modo multi-CLUES, Etapa 2 rápida, Etapa 3 masiva, descarga de PDFs, enlace directo con VPI (Validación & Post-It) e integración con PULSO MC.
 // @match        https://*.scald.com.mx/*
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      2.24.65.84
+// @connect      raw.githubusercontent.com
 // @sandbox      raw
 // @run-at       document-idle
 // ==/UserScript==
@@ -20,7 +22,8 @@
 
   const STORAGE_KEY = 'scald_asistente_v5_state';
   const RESUME_STAGE2_KEY = 'scald_asistente_resume_stage2';
-  const SCRIPT_VERSION = '6.4';
+  const SCRIPT_VERSION = '6.5';
+  const pageWin = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
   const UPDATE_RAW_URL = 'https://raw.githubusercontent.com/alonso21vu/scald-asistente/main/scald-asistente.user.js';
   const UPDATE_CHECK_MS = 15 * 60 * 1000; // 15 minutos
   const CTV_BASE_URL = 'http://127.0.0.1:18475';
@@ -318,8 +321,8 @@
   function setNativeInputValue(input, value, pressEnter = true) {
     if (!input) return;
     const proto = input.tagName === 'TEXTAREA'
-      ? window.HTMLTextAreaElement.prototype
-      : window.HTMLInputElement.prototype;
+      ? pageWin.HTMLTextAreaElement.prototype
+      : pageWin.HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     if (setter) setter.call(input, value);
     else input.value = value;
@@ -725,7 +728,7 @@
       .sh-log-blue { color: #60a5fa; font-weight: 700; }
     </style>
     <div id="sh-header" title="Arrastra para mover la ventana">
-      <span>SCALD Asistente v6.4<span id="sh-title-update-dot" title="Nueva versión disponible"> 🆕</span></span>
+      <span>SCALD Asistente v6.5<span id="sh-title-update-dot" title="Nueva versión disponible"> 🆕</span></span>
       <div id="sh-header-btns">
         <button id="sh-min" title="Minimizar / Expandir">−</button>
         <button id="sh-close" title="Cerrar panel">×</button>
@@ -1236,12 +1239,34 @@
     return 0;
   }
 
+  function fetchRemoteText(url, timeoutMs = 6000) {
+    return new Promise((resolve) => {
+      if (typeof GM_xmlhttpRequest === 'function') {
+        try {
+          GM_xmlhttpRequest({
+            method: 'GET',
+            url,
+            timeout: timeoutMs,
+            headers: { 'Cache-Control': 'no-cache' },
+            onload: (res) => resolve(res.status >= 200 && res.status < 300 ? (res.responseText || '') : ''),
+            onerror: () => resolve(''),
+            ontimeout: () => resolve('')
+          });
+          return;
+        } catch {}
+      }
+      fetch(url, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.text() : ''))
+        .then((t) => resolve(t || ''))
+        .catch(() => resolve(''));
+    });
+  }
+
   async function checkForScriptUpdate() {
     if (updateFound || runningTask || document.hidden || !panel.isConnected) return;
     try {
-      const res = await fetch(`${UPDATE_RAW_URL}?t=${Date.now()}`, { cache: 'no-store' });
-      if (!res.ok) return;
-      const text = await res.text();
+      const text = await fetchRemoteText(`${UPDATE_RAW_URL}?t=${Date.now()}`);
+      if (!text) return;
       const m = text.match(/\/\/\s*@version\s+([^\s]+)/i);
       const remoteVer = m ? m[1].trim() : '';
       if (remoteVer && compareVersions(remoteVer, SCRIPT_VERSION) > 0) {
@@ -1629,6 +1654,8 @@
       }
       if (vRes.ok) {
         log('✔ PULSO: folio verificado.', 'ok');
+      } else if (vRes.status === 401) {
+        log('⚠ PULSO: token inválido o vencido (401). Actualízalo en 🔑 PULSO. Capturando normal...', 'warn');
       } else {
         log(`⚠ PULSO no respondió (${vRes.status || vRes.error || 'sin conexión'}). Capturando normal...`, 'warn');
       }
@@ -1927,16 +1954,63 @@
     return false;
   }
 
-  async function markAllModalPages(dialog) {
+  function getRowCheckboxes(dialog) {
+    return [...dialog.querySelectorAll('tbody .v-simple-checkbox, tbody .v-data-table__checkbox, tbody input[type="checkbox"]')];
+  }
+
+  function isRowCheckboxChecked(el) {
+    if (!el) return false;
+    const icon = el.querySelector?.('.v-icon');
+    if (icon) return (icon.className || '').includes('mdi-checkbox-marked');
+    const inp = el.tagName === 'INPUT' ? el : el.querySelector?.('input[type="checkbox"]');
+    return Boolean(inp && inp.checked);
+  }
+
+  function countUncheckedRows(dialog) {
+    const checks = getRowCheckboxes(dialog);
+    if (!checks.length) return -1;
+    return checks.filter((el) => !isRowCheckboxChecked(el)).length;
+  }
+
+  async function closeDialogSafely(dialog, pageVm, dialogProp) {
+    if (!dialog) return true;
+    const closeBtn = [...dialog.querySelectorAll('button')].find((b) => {
+      if (!isVisible(b)) return false;
+      const txt = norm(b.innerText || '');
+      const hasCloseIcon = Boolean(b.querySelector('.mdi-close, .fa-times, .mdi-window-close'));
+      return hasCloseIcon || txt === 'CERRAR' || txt === 'CANCELAR';
+    });
+    if (closeBtn) {
+      try { closeBtn.click(); } catch {}
+    } else {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+    }
+    const closed = await waitUntil(
+      () => !dialog.isConnected || !isVisible(dialog) || !dialog.classList.contains('v-dialog--active'),
+      3000,
+      80
+    );
+    if (!closed && pageVm && dialogProp && dialogProp in (pageVm.$data || {})) {
+      try { pageVm.$data[dialogProp] = false; } catch {}
+      await sleep(150);
+    }
+    return closed;
+  }
+
+  async function markAllModalPages(dialog, expectedShp = '') {
     let pagesMarked = 0;
+    let allChecked = true;
     let pageNum = 1;
+    const shpRe = expectedShp ? new RegExp(`\\b${escapeReg(expectedShp)}\\b`, 'i') : null;
 
     const waitTableReady = async () => {
       await waitUntil(() => {
         const loadingBar = dialog.querySelector('.v-data-table__progress .v-progress-linear');
-        const rows = dialog.querySelectorAll('tbody tr');
-        return (!loadingBar || !isVisible(loadingBar)) && rows.length > 0;
-      }, 10000, 60);
+        const hasChecks = getRowCheckboxes(dialog).length > 0;
+        const shpOk = !shpRe || shpRe.test(dialog.innerText || '');
+        return (!loadingBar || !isVisible(loadingBar)) && hasChecks && shpOk;
+      }, 10000, 70);
+      await sleep(120);
     };
 
     await waitTableReady();
@@ -1952,32 +2026,44 @@
         await waitTableReady();
       }
 
-      // 1 solo clic en la casilla del encabezado (izquierda de "Financiamiento")
+      const rowChecksBefore = getRowCheckboxes(dialog);
+      if (!rowChecksBefore.length) {
+        allChecked = false;
+        break;
+      }
+
+      // Intento 1: clic en la casilla del encabezado (izquierda de "Financiamiento")
       const headerBox = dialog.querySelector(
         'thead .v-simple-checkbox, thead .v-data-table__checkbox, thead th:first-child .v-input--selection-controls__input, thead input[type="checkbox"]'
       );
 
       if (headerBox) {
         let tries = 0;
-        while (!isHeaderCheckboxFullyChecked(headerBox) && tries < 3 && !stopFlag) {
+        while ((!isHeaderCheckboxFullyChecked(headerBox) || countUncheckedRows(dialog) > 0) && tries < 2 && !stopFlag) {
           headerBox.click();
           tries++;
-          await waitUntil(() => isHeaderCheckboxFullyChecked(headerBox), 450, 40);
+          await waitUntil(() => isHeaderCheckboxFullyChecked(headerBox) && countUncheckedRows(dialog) === 0, 500, 50);
         }
-        pagesMarked++;
-      } else {
-        const rowChecks = [...dialog.querySelectorAll('tbody .v-simple-checkbox, tbody input[type="checkbox"]')];
+      }
+
+      // Intento 2 (respaldo infalible): si alguna fila siguió sin marcar, marcar fila por fila
+      if (countUncheckedRows(dialog) !== 0 && !stopFlag) {
+        const rowChecks = getRowCheckboxes(dialog);
         for (const el of rowChecks) {
-          if (stopFlag) return pagesMarked;
-          const inp = el.tagName === 'INPUT' ? el : el.querySelector('input[type="checkbox"]');
-          const checked = inp ? inp.checked : el.querySelector('.mdi-checkbox-marked') !== null;
-          if (!checked) {
-            el.click();
-            await sleep(20);
+          if (stopFlag) return { pagesMarked, allChecked: false };
+          if (!isRowCheckboxChecked(el)) {
+            const target = el.querySelector?.('.v-input--selection-controls__input, input[type="checkbox"]') || el;
+            target.click();
+            await sleep(30);
           }
         }
-        pagesMarked++;
+        await waitUntil(() => countUncheckedRows(dialog) === 0, 1200, 60);
       }
+
+      if (countUncheckedRows(dialog) !== 0) {
+        allChecked = false;
+      }
+      pagesMarked++;
 
       const prevPag = getModalPaginatorText(dialog);
       const nextBtn = dialog.querySelector(
@@ -1998,7 +2084,7 @@
       if (pageNum > 100) break;
     }
 
-    return pagesMarked;
+    return { pagesMarked, allChecked };
   }
 
   async function openShpInCardComponent(cardVm, pageVm, dialogProp, shp, item) {
@@ -2026,7 +2112,7 @@
     if (cardVm && cardVm.$el) {
       const inp = cardVm.$el.querySelector('input');
       if (inp) {
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        const setter = Object.getOwnPropertyDescriptor(pageWin.HTMLInputElement.prototype, 'value')?.set;
         if (setter) setter.call(inp, shp);
         else inp.value = shp;
         inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2078,6 +2164,39 @@
     return null;
   }
 
+  function getPickingPhaseLists(pvm, cards, listKey, phaseLabel) {
+    const lists = [];
+    const mainList = pvm?.$data?.[listKey];
+    if (Array.isArray(mainList)) lists.push(mainList);
+    const phaseCard = findCardVmForList(cards, mainList, '', phaseLabel);
+    if (phaseCard) {
+      const cData = phaseCard.$data?.shipmentList || phaseCard.$data?.shipments;
+      const cProp = phaseCard.$props?.shipmentList || phaseCard.$props?.shipments;
+      if (Array.isArray(cData) && !lists.includes(cData)) lists.push(cData);
+      if (Array.isArray(cProp) && !lists.includes(cProp)) lists.push(cProp);
+    }
+    return { lists, phaseCard };
+  }
+
+  function isShpVisibleInCardDom(cardVm, shp) {
+    if (!cardVm?.$el || !shp) return false;
+    const re = new RegExp(`\\b${escapeReg(shp)}\\b`, 'i');
+    return [...cardVm.$el.querySelectorAll('.v-card, [role="button"], .card')]
+      .some((el) => isVisible(el) && re.test(el.innerText || ''));
+  }
+
+  function findPickingEntry(pvm, cards, listKey, phaseLabel, shp) {
+    const { lists, phaseCard } = getPickingPhaseLists(pvm, cards, listKey, phaseLabel);
+    for (const l of lists) {
+      const item = findItemByShp(l, shp);
+      if (item) return { found: true, item, cardVm: phaseCard || findCardVmForList(cards, l, shp, phaseLabel) };
+    }
+    if (phaseCard && isShpVisibleInCardDom(phaseCard, shp)) {
+      return { found: true, item: null, cardVm: phaseCard };
+    }
+    return { found: false, item: null, cardVm: phaseCard };
+  }
+
   async function processPickingPhase(pvm, shps, phaseLabel, listKey) {
     let ok = 0;
     let cachedCards = getCardShipmentsVMs();
@@ -2088,29 +2207,34 @@
       if (stopFlag) break;
       const shp = shps[i];
 
-      let list = pvm.$data[listKey] || [];
-      let item = findItemByShp(list, shp);
-      if (!item && pvm.$data.loading) {
+      cachedCards = cachedCards.filter((c) => c?.$el?.isConnected);
+      if (!cachedCards.length) cachedCards = getCardShipmentsVMs();
+
+      let entry = findPickingEntry(pvm, cachedCards, listKey, phaseLabel, shp);
+      if (!entry.found) {
         await waitUntil(
-          () => !pvm.$data.loading || Boolean(findItemByShp(pvm.$data[listKey] || [], shp)),
-          4000,
-          80
+          () => {
+            if (!pvm.$data.loading) {
+              const eNow = findPickingEntry(pvm, cachedCards, listKey, phaseLabel, shp);
+              return eNow.found;
+            }
+            return false;
+          },
+          2200,
+          90
         );
         if (stopFlag) break;
-        list = pvm.$data[listKey] || [];
-        item = findItemByShp(list, shp);
+        cachedCards = getCardShipmentsVMs();
+        entry = findPickingEntry(pvm, cachedCards, listKey, phaseLabel, shp);
       }
-      if (!item) {
+
+      if (!entry.found) {
         log(`[${i + 1}/${shps.length}] ⏭ ${shp} no está en ${phaseLabel}.`, 'info');
         continue;
       }
 
-      cachedCards = cachedCards.filter((c) => c?.$el?.isConnected);
-      let cardVm = findCardVmForList(cachedCards, list, shp, phaseLabel);
-      if (!cardVm) {
-        cachedCards = getCardShipmentsVMs();
-        cardVm = findCardVmForList(cachedCards, list, shp, phaseLabel);
-      }
+      const item = entry.item;
+      const cardVm = entry.cardVm;
 
       log(`[${i + 1}/${shps.length}] Abriendo ${shp} en ${phaseLabel}...`, 'info');
       const opened = await openShpInCardComponent(cardVm, pvm, 'dialogPicking', shp, item);
@@ -2122,8 +2246,14 @@
       const dlg = getActiveDialog();
       if (!dlg) continue;
 
-      const pages = await markAllModalPages(dlg);
+      const markRes = await markAllModalPages(dlg, shp);
       if (stopFlag) break;
+
+      if (!markRes.allChecked) {
+        log(`⚠ ${shp}: Quedaron filas sin marcar en ${phaseLabel}; no se cerró para evitar error. Cerrando ficha...`, 'warn');
+        await closeDialogSafely(dlg, pvm, 'dialogPicking');
+        continue;
+      }
 
       // Reconoce tanto "Finalizar recolección" como "Finalizar validación de recolección"
       const finBtn = [...dlg.querySelectorAll('button')].find(
@@ -2131,6 +2261,7 @@
       );
       if (!finBtn) {
         log(`❌ No encontré el botón Finalizar en ${shp}.`, 'err');
+        await closeDialogSafely(dlg, pvm, 'dialogPicking');
         continue;
       }
 
@@ -2138,6 +2269,7 @@
       if (stopFlag) break;
       if (!finEnabled) {
         log(`❌ ${shp}: El botón Finalizar siguió deshabilitado; revisa en pantalla.`, 'err');
+        await closeDialogSafely(dlg, pvm, 'dialogPicking');
         continue;
       }
       finBtn.click();
@@ -2152,13 +2284,14 @@
         await waitUntil(() => !findItemByShp(pvm.$data[listKey] || [], shp), 2000, 80);
         ok++;
         updateStatsBar(`${phaseLabel}: ${ok}/${shps.length} SHP`, `Último: ${shp}`, 'active');
-        log(`✔ ${shp}: ${phaseLabel} finalizada (${pages} pág.).`, 'ok');
+        log(`✔ ${shp}: ${phaseLabel} finalizada (${markRes.pagesMarked} pág.).`, 'ok');
         await sleep(100);
       } else {
         log(
-          `⚠ ${shp}: La ventana tardó en cerrar (dialogPicking=${Boolean(pvm.$data.dialogPicking)}, loading=${Boolean(pvm.$data.loading)}).`,
+          `⚠ ${shp}: La ventana tardó en cerrar (dialogPicking=${Boolean(pvm.$data.dialogPicking)}, loading=${Boolean(pvm.$data.loading)}). Cerrando ficha...`,
           'warn'
         );
+        await closeDialogSafely(dlg, pvm, 'dialogPicking');
       }
     }
     return ok;
@@ -2189,8 +2322,13 @@
       setBusy(true);
       try {
         log('☑ Marcando todas las páginas de la ventana abierta...', 'blue');
-        const pages = await markAllModalPages(existingDialog);
-        log(`✔ Listo: ${pages} página(s) marcada(s).`, 'ok');
+        const markRes = await markAllModalPages(existingDialog);
+        log(
+          markRes.allChecked
+            ? `✔ Listo: ${markRes.pagesMarked} página(s) marcada(s).`
+            : `⚠ Revisado (${markRes.pagesMarked} pág.), pero quedaron filas sin marcar.`,
+          markRes.allChecked ? 'ok' : 'warn'
+        );
       } catch (err) {
         log(`❌ Error marcando páginas: ${err.message}`, 'err');
       } finally {
@@ -2221,8 +2359,8 @@
       if (!stopFlag) {
         if (recOk > 0) {
           const countInVal = () => {
-            const valList = pvm.$data.shipmentPickingValidateList || [];
-            return shps.filter((s) => Boolean(findItemByShp(valList, s))).length;
+            const cards = getCardShipmentsVMs();
+            return shps.filter((s) => findPickingEntry(pvm, cards, 'shipmentPickingValidateList', 'Validación', s).found).length;
           };
 
           log('⏳ Esperando que SCALD actualice Validación de Recolección...', 'info');
@@ -2234,7 +2372,7 @@
             try { await pvm.updateOrigin(); } catch {}
             await waitUntil(() => countInVal() > 0, 4500, 120);
             if (!stopFlag && countInVal() > 0 && countInVal() < recOk) {
-              await waitUntil(() => countInVal() >= recOk, 2000, 120);
+              await waitUntil(() => countInVal() >= recOk, 2500, 120);
             }
           }
 
@@ -2253,7 +2391,7 @@
                 }));
                 log('🔄 Recargando página para cargar Validación (continuará automáticamente)...', 'warn');
                 await sleep(300);
-                window.location.reload();
+                pageWin.location.reload();
                 return;
               } catch {}
             }
@@ -2297,8 +2435,8 @@
       await waitUntil(() => {
         pvm = getPickingVM();
         if (!pvm) return false;
-        const valList = pvm.$data.shipmentPickingValidateList || [];
-        return saved.shps.some((s) => Boolean(findItemByShp(valList, s)));
+        const cards = getCardShipmentsVMs();
+        return saved.shps.some((s) => findPickingEntry(pvm, cards, 'shipmentPickingValidateList', 'Validación', s).found);
       }, 15000, 200);
 
       if (!pvm || stopFlag) {
@@ -2726,8 +2864,8 @@
     let activePdfFolio = '';
     let interceptedCount = 0;
     let pendingUploadPromise = null;
-    const origWindowOpen = window.open;
-    const origAnchorClick = HTMLAnchorElement.prototype.click;
+    const origWindowOpen = pageWin.open;
+    const origAnchorClick = pageWin.HTMLAnchorElement.prototype.click;
 
     const handleBlobForCtv = async (blob, targetShp, targetFolio) => {
       if (!ctvReady) return;
@@ -2745,7 +2883,7 @@
       }
     };
 
-    window.open = function (url, target, features) {
+    pageWin.open = function (url, target, features) {
       if (activePdfShp && url) {
         const targetShp = activePdfShp;
         const targetFolio = activePdfFolio;
@@ -2754,15 +2892,15 @@
         pendingUploadPromise = triggerDirectPdfSave(
           url,
           `${targetShp}.pdf`,
-          origWindowOpen.bind(window),
+          origWindowOpen.bind(pageWin),
           ctvReady ? (blob) => handleBlobForCtv(blob, targetShp, targetFolio) : null
         );
         return null;
       }
-      return origWindowOpen.call(window, url, target, features);
+      return origWindowOpen.call(pageWin, url, target, features);
     };
 
-    HTMLAnchorElement.prototype.click = function () {
+    pageWin.HTMLAnchorElement.prototype.click = function () {
       if (activePdfShp && !this.__shDirectDownload && this.href && (this.href.startsWith('blob:') || /\.pdf(\?|$)/i.test(this.href) || this.hasAttribute('download'))) {
         const targetShp = activePdfShp;
         const targetFolio = activePdfFolio;
@@ -2800,10 +2938,26 @@
         let rowObj = readSalidasTableRows(table).find((r) => r.shp === shp);
 
         if (!rowObj && searchInput) {
-          setNativeInputValue(searchInput, shp);
-          await waitUntil(() => readSalidasTableRows(table).some((r) => r.shp === shp), 6000, 200);
-          await sleep(250);
-          rowObj = readSalidasTableRows(table).find((r) => r.shp === shp);
+          const isSalidasBusy = () => {
+            const bar = table.closest('.v-data-table')?.querySelector('.v-data-table__progress .v-progress-linear');
+            if (bar && isVisible(bar)) return true;
+            return [...document.querySelectorAll('.v-overlay--active')].some(isVisible);
+          };
+
+          for (let attempt = 0; attempt < 2 && !rowObj && !stopFlag; attempt++) {
+            await waitUntil(() => !isSalidasBusy(), 6000, 150);
+            if (stopFlag) break;
+            setNativeInputValue(searchInput, shp);
+            const found = await waitUntil(
+              () => !isSalidasBusy() && readSalidasTableRows(table).some((r) => r.shp === shp),
+              attempt === 0 ? 15000 : 10000,
+              180
+            );
+            if (found) {
+              await sleep(180);
+              rowObj = readSalidasTableRows(table).find((r) => r.shp === shp);
+            }
+          }
         }
 
         if (!rowObj) {
@@ -2872,8 +3026,8 @@
       }
       await sleep(400);
       activePdfShp = null;
-      window.open = origWindowOpen;
-      HTMLAnchorElement.prototype.click = origAnchorClick;
+      pageWin.open = origWindowOpen;
+      pageWin.HTMLAnchorElement.prototype.click = origAnchorClick;
       stopTimer();
       setBusy(false);
     }
